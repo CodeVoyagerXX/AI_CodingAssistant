@@ -2,7 +2,7 @@ import { getGeminiClient } from "../ai/gemini-client";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { embedQuery } from "./embeddings";
 
-export const RAG_MODEL = "gemini-2.5-flash-lite";
+export const RAG_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_MATCH_THRESHOLD = 0.5;
 export const DEFAULT_MATCH_COUNT = 5;
 export const NO_CONTEXT_ANSWER =
@@ -184,7 +184,10 @@ export async function answerWithRag({
 
   const answer = response.text?.trim() || NO_CONTEXT_ANSWER;
 
-  if (answer === NO_CONTEXT_ANSWER) {
+  if (
+    answer === NO_CONTEXT_ANSWER ||
+    answer.toLowerCase().includes("couldn't find this information in the project's documentation")
+  ) {
     return {
       answer: NO_CONTEXT_ANSWER,
       citations: [],

@@ -1,5 +1,5 @@
 import { answerWithRag } from "@/lib/documents/rag";
-import { createClient } from "@/lib/supabase/server";
+import { getAuthenticatedSupabase } from "@/lib/supabase/auth-api";
 import { NextResponse } from "next/server";
 
 interface RagRequestBody {
@@ -11,15 +11,8 @@ interface RagRequestBody {
 
 export async function POST(request: Request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await getAuthenticatedSupabase();
+    if (!auth.ok) return auth.response;
 
     const body = (await request.json()) as RagRequestBody;
     const { projectId, question, matchThreshold, matchCount } = body;
@@ -59,7 +52,7 @@ export async function POST(request: Request) {
         : undefined;
 
     const result = await answerWithRag({
-      supabase,
+      supabase: auth.supabase,
       projectId,
       question,
       matchThreshold: safeThreshold,
@@ -71,6 +64,7 @@ export async function POST(request: Request) {
       citations: result.citations,
     });
   } catch (error: unknown) {
+    console.error("POST /api/rag error:", error);
     const message =
       error instanceof Error ? error.message : "Failed to answer question";
     return NextResponse.json({ error: message }, { status: 500 });

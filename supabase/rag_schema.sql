@@ -21,6 +21,7 @@ create index if not exists document_chunks_embedding_idx
 
 alter table public.document_chunks enable row level security;
 
+drop policy if exists "Users can view chunks of their own projects or admins can view all" on public.document_chunks;
 create policy "Users can view chunks of their own projects or admins can view all"
   on public.document_chunks
   for select
@@ -39,6 +40,7 @@ create policy "Users can view chunks of their own projects or admins can view al
     )
   );
 
+drop policy if exists "Users can insert chunks into their own projects" on public.document_chunks;
 create policy "Users can insert chunks into their own projects"
   on public.document_chunks
   for insert
@@ -51,6 +53,7 @@ create policy "Users can insert chunks into their own projects"
     )
   );
 
+drop policy if exists "Users can delete chunks from their own projects" on public.document_chunks;
 create policy "Users can delete chunks from their own projects"
   on public.document_chunks
   for delete
