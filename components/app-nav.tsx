@@ -6,13 +6,14 @@ import Link from "next/link";
 import { Suspense } from "react";
 
 interface AppNavProps {
-  activePath: "/protected" | "/documents" | "/chat";
+  activePath: "/protected" | "/documents" | "/chat" | "/editor";
 }
 
 const NAV_LINKS: Array<{ href: AppNavProps["activePath"]; label: string }> = [
   { href: "/protected", label: "Dashboard" },
   { href: "/documents", label: "Documents & RAG" },
   { href: "/chat", label: "AI Chat" },
+  { href: "/editor", label: "Code Editor" },
 ];
 
 export function AppNav({ activePath }: AppNavProps) {
