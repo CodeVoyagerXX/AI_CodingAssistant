@@ -13,6 +13,10 @@ export interface GenerateWithFallbackOptions extends GenerateResponseOptions {
     to: string;
     error: unknown;
   }) => void;
+  /** Optional hook invoked when both primary and fallback providers fail. */
+  onAllProvidersFailed?: (
+    error: AIProvidersExhaustedError,
+  ) => Promise<void> | void;
 }
 
 export class AIProvidersExhaustedError extends Error {
@@ -127,12 +131,14 @@ export async function* generateWithFallback(
       if (isAbortError(fallbackError, options?.signal)) {
         throw fallbackError;
       }
-      throw new AIProvidersExhaustedError({
+      const exhaustedError = new AIProvidersExhaustedError({
         primaryProvider: primary.name,
         fallbackProvider: fallback.name,
         primaryError,
         fallbackError,
       });
+      await options?.onAllProvidersFailed?.(exhaustedError);
+      throw exhaustedError;
     }
   }
 }

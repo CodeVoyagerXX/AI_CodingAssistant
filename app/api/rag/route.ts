@@ -1,5 +1,12 @@
+import { AIProvidersExhaustedError } from "@/lib/ai/fallback";
+import { reportProviderOutageAlert } from "@/lib/alerts/alerts-service";
 import { answerWithRag } from "@/lib/documents/rag";
 import { getAuthenticatedSupabase } from "@/lib/supabase/auth-api";
+import {
+  checkDailyTokenLimit,
+  estimateTokens,
+  recordTokenUsage,
+} from "@/lib/usage/token-limits";
 import { NextResponse } from "next/server";
 
 interface RagRequestBody {
@@ -35,6 +42,22 @@ export async function POST(request: Request) {
       );
     }
 
+    const limitCheck = await checkDailyTokenLimit({
+      supabase: auth.supabase,
+      userId: auth.user.id,
+      source: "rag",
+    });
+    if (!limitCheck.allowed) {
+      return NextResponse.json(
+        {
+          error: `Daily token limit reached (${limitCheck.tokensUsed}/${limitCheck.dailyLimit} tokens). Please try again tomorrow.`,
+          code: "DAILY_LIMIT_REACHED",
+          usage: limitCheck,
+        },
+        { status: 429 },
+      );
+    }
+
     const safeThreshold =
       typeof matchThreshold === "number" &&
       Number.isFinite(matchThreshold) &&
@@ -51,18 +74,61 @@ export async function POST(request: Request) {
         ? matchCount
         : undefined;
 
-    const result = await answerWithRag({
-      supabase: auth.supabase,
-      projectId,
-      question,
-      matchThreshold: safeThreshold,
-      matchCount: safeCount,
-    });
+    try {
+      const result = await answerWithRag({
+        supabase: auth.supabase,
+        projectId,
+        question,
+        matchThreshold: safeThreshold,
+        matchCount: safeCount,
+      });
 
-    return NextResponse.json({
-      answer: result.answer,
-      citations: result.citations,
-    });
+      const contextTokens = result.retrievedChunks.reduce(
+        (sum, c) => sum + estimateTokens(c.content),
+        0,
+      );
+      await recordTokenUsage({
+        supabase: auth.supabase,
+        userId: auth.user.id,
+        tokensToAdd:
+          estimateTokens(question) +
+          contextTokens +
+          estimateTokens(result.answer),
+        provider: result.providerUsed,
+        failedProvider: result.failedProvider,
+      });
+
+      return NextResponse.json({
+        answer: result.answer,
+        citations: result.citations,
+        providerUsed: result.providerUsed,
+      });
+    } catch (ragError: unknown) {
+      if (ragError instanceof AIProvidersExhaustedError) {
+        await recordTokenUsage({
+          supabase: auth.supabase,
+          userId: auth.user.id,
+          tokensToAdd: 0,
+          failedProvider: "gemini",
+          countRequest: false,
+        });
+        await reportProviderOutageAlert({
+          supabase: auth.supabase,
+          userId: auth.user.id,
+          source: "rag",
+          error: ragError,
+        });
+        return NextResponse.json(
+          {
+            error:
+              "Both AI providers are currently unavailable. An outage alert has been recorded.",
+            code: "PROVIDERS_UNAVAILABLE",
+          },
+          { status: 503 },
+        );
+      }
+      throw ragError;
+    }
   } catch (error: unknown) {
     console.error("POST /api/rag error:", error);
     const message =

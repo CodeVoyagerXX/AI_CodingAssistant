@@ -1,11 +1,14 @@
 "use client";
 
 import type { CodeVersionRecord } from "@/app/api/editor/versions/route";
+import { useProject } from "@/components/project-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import type { Citation } from "@/lib/documents/rag";
 import {
   MAX_EDITOR_LINES,
   applyEdits,
@@ -68,20 +71,24 @@ interface PendingDiffState {
   providerUsed: string;
   edits: StructuredEdit[];
   decisions: Array<"accepted" | "rejected">;
+  sources: Citation[];
 }
 
 export function CodeEditorWorkspace() {
   const { resolvedTheme } = useTheme();
   const monacoTheme = resolvedTheme === "dark" ? "vs-dark" : "light";
+  const { selectedProjectId, selectedProject } = useProject();
 
   const [code, setCode] = useState(DEFAULT_CODE);
   const [undoStack, setUndoStack] = useState<string[]>([]);
+  const [savedVersions, setSavedVersions] = useState<CodeVersionRecord[]>([]);
   const [currentVersionNumber, setCurrentVersionNumber] = useState<
     number | null
   >(null);
   const [language, setLanguage] = useState("typescript");
   const [fileName, setFileName] = useState("snippet.ts");
   const [prompt, setPrompt] = useState("Fix this error");
+  const [useProjectDocs, setUseProjectDocs] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSavingVersion, setIsSavingVersion] = useState(false);
   const [isUndoing, setIsUndoing] = useState(false);
@@ -100,7 +107,11 @@ export function CodeEditorWorkspace() {
         `/api/editor/versions?fileName=${encodeURIComponent(targetFile)}`,
       );
       if (!res.ok) return;
-      const data = (await res.json()) as { version?: CodeVersionRecord | null };
+      const data = (await res.json()) as {
+        version?: CodeVersionRecord | null;
+        versions?: CodeVersionRecord[];
+      };
+      setSavedVersions(data.versions ?? []);
       if (data.version) {
         setCurrentVersionNumber(data.version.version_number);
       } else {
@@ -166,13 +177,23 @@ export function CodeEditorWorkspace() {
       const res = await fetch("/api/editor/suggest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, prompt, language }),
+        body: JSON.stringify({
+          code,
+          prompt,
+          language,
+          projectId:
+            selectedProjectId !== null && useProjectDocs
+              ? selectedProjectId
+              : undefined,
+          useProjectDocs: selectedProjectId !== null && useProjectDocs,
+        }),
       });
 
       const data = (await res.json()) as {
         explanation?: string;
         edits?: StructuredEdit[];
         providerUsed?: string;
+        sources?: Citation[];
         error?: string;
         details?: string[];
       };
@@ -198,6 +219,7 @@ export function CodeEditorWorkspace() {
         providerUsed: data.providerUsed ?? "gemini",
         edits,
         decisions: edits.map(() => "accepted"),
+        sources: data.sources ?? [],
       });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to generate edits");
@@ -252,12 +274,12 @@ export function CodeEditorWorkspace() {
       setPendingDiff(null);
       if (data.version) {
         setCurrentVersionNumber(data.version.version_number);
+        void loadLatestSavedVersion(fileName);
         setInfoMessage(
           `Saved ${fileName} version v${data.version.version_number} in Supabase.`,
         );
       }
     } catch (err: unknown) {
-      // Still apply locally if DB save fails, while surfacing the error.
       setUndoStack((prev) => [...prev, pendingDiff.baseCode]);
       setCode(previewModifiedCode);
       setPendingDiff(null);
@@ -345,7 +367,7 @@ export function CodeEditorWorkspace() {
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <CardTitle className="text-base">AI Code Editor</CardTitle>
+              <CardTitle className="text-base">Code Assistant</CardTitle>
               <Badge variant="outline" className="font-mono text-[11px]">
                 {fileName}
               </Badge>
@@ -389,6 +411,40 @@ export function CodeEditorWorkspace() {
                   className="hidden"
                 />
               </label>
+
+              {savedVersions.length > 0 && (
+                <select
+                  aria-label="Saved version history"
+                  value={currentVersionNumber ?? ""}
+                  disabled={Boolean(pendingDiff)}
+                  onChange={(e) => {
+                    const verNum = Number(e.target.value);
+                    const matched = savedVersions.find(
+                      (v) => v.version_number === verNum,
+                    );
+                    if (matched) {
+                      setUndoStack((prev) => [...prev, code]);
+                      setCode(matched.content);
+                      setCurrentVersionNumber(matched.version_number);
+                      setInfoMessage(
+                        `Loaded ${fileName} version v${matched.version_number}.`,
+                      );
+                    }
+                  }}
+                  className="h-8 rounded-md border border-input bg-background px-2 text-xs shadow-sm"
+                >
+                  {savedVersions.map((v) => (
+                    <option key={v.id} value={v.version_number}>
+                      v{v.version_number} (
+                      {new Date(v.created_at).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                      )
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <Button
                 type="button"
@@ -438,41 +494,62 @@ export function CodeEditorWorkspace() {
         </CardHeader>
 
         <CardContent className="space-y-4">
-          <form onSubmit={handleSuggestEdits} className="flex gap-2">
-            <Input
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Fix this error"
-              disabled={isGenerating || Boolean(pendingDiff)}
-            />
-            <Button
-              type="submit"
-              disabled={
-                !code.trim() ||
-                !prompt.trim() ||
-                isGenerating ||
-                exceedsLineLimit ||
-                Boolean(pendingDiff)
-              }
-            >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Generating...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" />
-                  Suggest Edits
-                </>
-              )}
-            </Button>
-          </form>
+          <div className="space-y-2">
+            <form onSubmit={handleSuggestEdits} className="flex gap-2">
+              <Input
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="Fix this error or check against project docs..."
+                disabled={isGenerating || Boolean(pendingDiff)}
+              />
+              <Button
+                type="submit"
+                disabled={
+                  !code.trim() ||
+                  !prompt.trim() ||
+                  isGenerating ||
+                  exceedsLineLimit ||
+                  Boolean(pendingDiff)
+                }
+              >
+                {isGenerating ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Generating...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    Suggest Edits
+                  </>
+                )}
+              </Button>
+            </form>
+
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <Checkbox
+                checked={useProjectDocs}
+                disabled={selectedProjectId === null || Boolean(pendingDiff)}
+                onCheckedChange={(checked) =>
+                  setUseProjectDocs(Boolean(checked))
+                }
+              />
+              <span>
+                Use project documentation as context
+                {selectedProject ? (
+                  <Badge variant="outline" className="ml-1.5 text-[10px]">
+                    {selectedProject.name}
+                  </Badge>
+                ) : null}
+              </span>
+            </label>
+          </div>
 
           {exceedsLineLimit && (
             <p className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               File exceeds the {MAX_EDITOR_LINES}-line limit ({lineCount} lines).
-              Please select or paste a smaller portion before requesting AI edits.
+              Please select or paste a smaller portion before requesting AI
+              edits.
             </p>
           )}
 
@@ -498,7 +575,7 @@ export function CodeEditorWorkspace() {
           {pendingDiff ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 p-3 text-xs">
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">AI Explanation</span>
                     <Badge variant="outline">{pendingDiff.providerUsed}</Badge>
@@ -506,6 +583,24 @@ export function CodeEditorWorkspace() {
                   <p className="text-muted-foreground">
                     {pendingDiff.explanation}
                   </p>
+                  {pendingDiff.sources.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-muted-foreground">
+                      <span className="font-medium">Docs used:</span>
+                      {Array.from(
+                        new Set(
+                          pendingDiff.sources.map((s) => s.documentName),
+                        ),
+                      ).map((docName) => (
+                        <Badge
+                          key={docName}
+                          variant="secondary"
+                          className="text-[10px]"
+                        >
+                          {docName}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <Button

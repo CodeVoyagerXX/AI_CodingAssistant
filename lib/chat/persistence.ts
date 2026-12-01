@@ -1,4 +1,5 @@
 import type { Message } from "@/lib/ai/provider";
+import type { Citation } from "@/lib/documents/rag";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const DEFAULT_CHAT_TITLE = "New Chat";
@@ -17,6 +18,7 @@ export interface ChatMessageRecord {
   chat_id: number;
   role: Message["role"];
   content: string;
+  citations?: Citation[] | null;
   created_at: string;
 }
 
@@ -169,17 +171,44 @@ export async function saveMessage(
     chatId: number;
     role: Message["role"];
     content: string;
+    citations?: Citation[];
   },
 ): Promise<ChatMessageRecord> {
-  const { data, error } = await supabase
+  const payload: Record<string, unknown> = {
+    chat_id: params.chatId,
+    role: params.role,
+    content: params.content,
+  };
+  if (params.citations && params.citations.length > 0) {
+    payload.citations = params.citations;
+  }
+
+  let { data, error } = await supabase
     .from("messages")
-    .insert({
-      chat_id: params.chatId,
-      role: params.role,
-      content: params.content,
-    })
+    .insert(payload)
     .select("*")
     .single();
+
+  if (
+    error &&
+    payload.citations !== undefined &&
+    (error.code === "PGRST204" ||
+      error.code === "42703" ||
+      /citations/i.test(error.message ?? ""))
+  ) {
+    // Fallback if database has not added messages.citations column yet.
+    const retry = await supabase
+      .from("messages")
+      .insert({
+        chat_id: params.chatId,
+        role: params.role,
+        content: params.content,
+      })
+      .select("*")
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error || !data) {
     throw new Error(

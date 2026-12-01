@@ -1,8 +1,11 @@
 "use client";
 
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer";
+import { useProject } from "@/components/project-context";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AVAILABLE_MODELS, type ProviderId } from "@/lib/ai/models";
@@ -14,22 +17,58 @@ import {
   useChatStream,
   type UIMessage,
 } from "@/lib/chat/use-chat-stream";
+import type { Citation } from "@/lib/documents/rag";
 import {
+  Check,
+  Flag,
+  Loader2,
   MessageSquarePlus,
   Pencil,
   RotateCcw,
   Send,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+function SourcesList({ citations }: { citations?: Citation[] }) {
+  if (!citations || citations.length === 0) return null;
+
+  const uniqueDocs = Array.from(
+    new Map(
+      citations.map((c) => [`${c.documentName}::${c.locationLabel}`, c]),
+    ).values(),
+  );
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t pt-2 text-[11px] text-muted-foreground">
+      <span className="font-medium">Sources:</span>
+      {uniqueDocs.map((c, idx) => (
+        <Badge
+          key={`${c.documentName}-${idx}`}
+          variant="secondary"
+          className="text-[11px] font-normal"
+        >
+          {c.documentName}
+          {c.locationLabel && c.locationLabel !== "general"
+            ? ` (${c.locationLabel})`
+            : ""}
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
 export function ChatWorkspace() {
+  const { selectedProjectId, selectedProject } = useProject();
   const [chats, setChats] = useState<ChatRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState<number | null>(null);
   const [messages, setMessages] = useState<UIMessage[]>([]);
   const [prompt, setPrompt] = useState("");
   const [customInstructions, setCustomInstructions] = useState("");
+  const [useProjectDocs, setUseProjectDocs] = useState(true);
+  const [strictDocsOnly, setStrictDocsOnly] = useState(false);
   const [selectedModelId, setSelectedModelId] = useState<string>(
     AVAILABLE_MODELS[0].id,
   );
@@ -37,9 +76,21 @@ export function ChatWorkspace() {
   const [editingDraft, setEditingDraft] = useState("");
   const [uiError, setUiError] = useState<string | null>(null);
   const [isLoadingChat, setIsLoadingChat] = useState(false);
+  const [reportingIndex, setReportingIndex] = useState<number | null>(null);
+  const [reportedStatus, setReportedStatus] = useState<Record<number, string>>(
+    {},
+  );
+  const [renamingChatId, setRenamingChatId] = useState<number | null>(null);
+  const [renameChatDraft, setRenameChatDraft] = useState("");
 
-  const { isStreaming, streamingContent, error: streamError, startStream, stop } =
-    useChatStream();
+  const {
+    isStreaming,
+    streamingContent,
+    streamingCitations,
+    error: streamError,
+    startStream,
+    stop,
+  } = useChatStream();
 
   const selectedModel = useMemo(
     () =>
@@ -64,33 +115,58 @@ export function ChatWorkspace() {
     }
   }, []);
 
-  const loadChat = useCallback(async (chatId: number) => {
-    setIsLoadingChat(true);
-    setUiError(null);
-    setEditingIndex(null);
-    try {
-      const res = await fetch(`/api/chats/${chatId}`);
-      if (!res.ok) {
-        const err = (await res.json()) as { error?: string };
-        throw new Error(err.error ?? "Failed to load chat");
+  const loadChat = useCallback(
+    async (chatId: number, lastReplyCitations?: Citation[]) => {
+      setIsLoadingChat(true);
+      setUiError(null);
+      setEditingIndex(null);
+      try {
+        const res = await fetch(`/api/chats/${chatId}`);
+        if (!res.ok) {
+          const err = (await res.json()) as { error?: string };
+          throw new Error(err.error ?? "Failed to load chat");
+        }
+        const data = (await res.json()) as {
+          chat: ChatRecord;
+          messages: UIMessage[];
+        };
+        const loaded = data.messages ?? [];
+        if (
+          lastReplyCitations &&
+          lastReplyCitations.length > 0 &&
+          loaded.length > 0 &&
+          loaded[loaded.length - 1].role === "assistant"
+        ) {
+          loaded[loaded.length - 1] = {
+            ...loaded[loaded.length - 1],
+            citations: lastReplyCitations,
+          };
+        }
+        setActiveChatId(data.chat.id);
+        setCustomInstructions(data.chat.custom_instructions ?? "");
+        setMessages(loaded);
+      } catch (err: unknown) {
+        setUiError(err instanceof Error ? err.message : "Failed to load chat");
+      } finally {
+        setIsLoadingChat(false);
       }
-      const data = (await res.json()) as {
-        chat: ChatRecord;
-        messages: UIMessage[];
-      };
-      setActiveChatId(data.chat.id);
-      setCustomInstructions(data.chat.custom_instructions ?? "");
-      setMessages(data.messages ?? []);
-    } catch (err: unknown) {
-      setUiError(err instanceof Error ? err.message : "Failed to load chat");
-    } finally {
-      setIsLoadingChat(false);
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     void refreshChats();
-  }, [refreshChats]);
+    try {
+      const chatIdParam = Number(
+        new URLSearchParams(window.location.search).get("chatId"),
+      );
+      if (Number.isInteger(chatIdParam) && chatIdParam > 0) {
+        void loadChat(chatIdParam);
+      }
+    } catch {
+      // Ignore invalid URL query params
+    }
+  }, [refreshChats, loadChat]);
 
   const ensureChatId = async (): Promise<number | undefined> => {
     if (activeChatId !== null) return activeChatId;
@@ -155,6 +231,34 @@ export function ChatWorkspace() {
     }
   };
 
+  const handleRenameChat = async (chatId: number) => {
+    const trimmed = renameChatDraft.trim();
+    if (!trimmed) {
+      setRenamingChatId(null);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/chats/${chatId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: trimmed }),
+      });
+      if (!res.ok) {
+        const err = (await res.json()) as { error?: string };
+        throw new Error(err.error ?? "Failed to rename chat");
+      }
+      const data = (await res.json()) as { chat: ChatRecord };
+      setChats((prev) =>
+        prev.map((c) => (c.id === chatId ? data.chat : c)),
+      );
+      setRenamingChatId(null);
+    } catch (err: unknown) {
+      setUiError(
+        err instanceof Error ? err.message : "Failed to rename chat",
+      );
+    }
+  };
+
   const runChatStream = async (
     nextHistory: UIMessage[],
     options: {
@@ -172,6 +276,10 @@ export function ChatWorkspace() {
 
     const result = await startStream({
       chatId: options.chatId,
+      projectId: selectedProjectId ?? undefined,
+      useProjectDocs: selectedProjectId !== null && useProjectDocs,
+      strictDocsOnly:
+        selectedProjectId !== null && useProjectDocs && strictDocsOnly,
       mode: options.mode,
       messages: messagesWithSystem,
       model: selectedModel.id,
@@ -184,12 +292,16 @@ export function ChatWorkspace() {
 
     if (!result.aborted && result.content) {
       if (options.chatId !== undefined) {
-        await loadChat(options.chatId);
+        await loadChat(options.chatId, result.citations);
         await refreshChats();
       } else {
         setMessages([
           ...nextHistory,
-          { role: "assistant", content: result.content },
+          {
+            role: "assistant",
+            content: result.content,
+            citations: result.citations,
+          },
         ]);
       }
     }
@@ -203,6 +315,7 @@ export function ChatWorkspace() {
     setUiError(null);
     setPrompt("");
 
+    const hadActiveChat = activeChatId !== null;
     const chatId = await ensureChatId();
     const nextHistory: UIMessage[] = [
       ...messages,
@@ -213,7 +326,61 @@ export function ChatWorkspace() {
     try {
       await runChatStream(nextHistory, { chatId, mode: "send" });
     } catch {
-      // Handled by streamError
+      // Clean up newly created empty chat row if the initial turn failed before streaming
+      if (!hadActiveChat && chatId !== undefined && messages.length === 0) {
+        void handleDeleteChat(chatId);
+      }
+    }
+  };
+
+  const handleReportAnswer = async (assistantIndex: number) => {
+    if (reportingIndex !== null) return;
+    const assistantMsg = messages[assistantIndex];
+    if (!assistantMsg || assistantMsg.role !== "assistant") return;
+
+    let userQuestion = "";
+    for (let i = assistantIndex - 1; i >= 0; i--) {
+      if (messages[i].role === "user") {
+        userQuestion = messages[i].content;
+        break;
+      }
+    }
+
+    setReportingIndex(assistantIndex);
+    setUiError(null);
+
+    try {
+      const res = await fetch("/api/alerts/report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: userQuestion || "Reported assistant response",
+          answer: assistantMsg.content,
+          chatId: activeChatId ?? undefined,
+          messageId: assistantMsg.id,
+        }),
+      });
+      const data = (await res.json()) as {
+        alert?: { severity?: string };
+        slackSent?: boolean;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? "Failed to report answer");
+      }
+      const sev = data.alert?.severity ?? "medium";
+      setReportedStatus((prev) => ({
+        ...prev,
+        [assistantIndex]: data.slackSent
+          ? `Reported (${sev} · Slack sent)`
+          : `Reported (${sev} · saved for Slack retry)`,
+      }));
+    } catch (err: unknown) {
+      setUiError(
+        err instanceof Error ? err.message : "Failed to report answer",
+      );
+    } finally {
+      setReportingIndex(null);
     }
   };
 
@@ -272,8 +439,8 @@ export function ChatWorkspace() {
   const combinedError = uiError ?? streamError;
 
   return (
-    <div className="grid w-full gap-4 md:grid-cols-[240px_1fr]">
-      <Card className="flex flex-col gap-3 p-3 h-[75vh]">
+    <div className="grid w-full gap-4 lg:grid-cols-[220px_1fr]">
+      <Card className="flex flex-col gap-3 p-3 h-[76vh]">
         <Button
           type="button"
           variant="outline"
@@ -299,34 +466,84 @@ export function ChatWorkspace() {
                     : "hover:bg-muted"
                 }`}
               >
-                <button
-                  type="button"
-                  className="flex-1 truncate text-left"
-                  onClick={() => void loadChat(chat.id)}
-                >
-                  {chat.title}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Delete ${chat.title}`}
-                  className="ml-1 opacity-60 hover:text-destructive hover:opacity-100"
-                  onClick={() => void handleDeleteChat(chat.id)}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {renamingChatId === chat.id ? (
+                  <div className="flex w-full items-center gap-1">
+                    <Input
+                      value={renameChatDraft}
+                      onChange={(e) => setRenameChatDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleRenameChat(chat.id);
+                        } else if (e.key === "Escape") {
+                          setRenamingChatId(null);
+                        }
+                      }}
+                      className="h-6 text-xs"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Save title for ${chat.title}`}
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => void handleRenameChat(chat.id)}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Cancel rename"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => setRenamingChatId(null)}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="flex-1 truncate text-left"
+                      onClick={() => void loadChat(chat.id)}
+                    >
+                      {chat.title}
+                    </button>
+                    <div className="ml-1 flex items-center gap-1 opacity-60 group-hover:opacity-100">
+                      <button
+                        type="button"
+                        aria-label={`Rename ${chat.title}`}
+                        className="hover:text-foreground"
+                        onClick={() => {
+                          setRenamingChatId(chat.id);
+                          setRenameChatDraft(chat.title);
+                        }}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${chat.title}`}
+                        className="hover:text-destructive"
+                        onClick={() => void handleDeleteChat(chat.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             ))
           )}
         </div>
       </Card>
 
-      <Card className="flex flex-col p-4 h-[75vh]">
-        <div className="mb-3 grid gap-3 border-b pb-3 sm:grid-cols-[1fr_220px]">
-          <div className="grid gap-1">
-            <Label htmlFor="custom-instructions" className="text-xs">
-              Custom Instructions
-            </Label>
-            <div className="flex gap-2">
+      <Card className="flex flex-col p-4 h-[76vh]">
+        <div className="mb-3 space-y-2.5 border-b pb-3">
+          <div className="grid gap-3 sm:grid-cols-[1fr_210px]">
+            <div className="grid gap-1">
+              <Label htmlFor="custom-instructions" className="text-xs">
+                Custom Instructions
+              </Label>
               <Input
                 id="custom-instructions"
                 value={customInstructions}
@@ -336,25 +553,58 @@ export function ChatWorkspace() {
                 className="h-8 text-xs"
               />
             </div>
+
+            <div className="grid gap-1">
+              <Label htmlFor="model-picker" className="text-xs">
+                Model Picker (Primary)
+              </Label>
+              <select
+                id="model-picker"
+                value={selectedModelId}
+                onChange={(e) => setSelectedModelId(e.target.value)}
+                disabled={isStreaming}
+                className="flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                {AVAILABLE_MODELS.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div className="grid gap-1">
-            <Label htmlFor="model-picker" className="text-xs">
-              Model Picker (Primary Provider)
-            </Label>
-            <select
-              id="model-picker"
-              value={selectedModelId}
-              onChange={(e) => setSelectedModelId(e.target.value)}
-              disabled={isStreaming}
-              className="flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              {AVAILABLE_MODELS.map((model) => (
-                <option key={model.id} value={model.id}>
-                  {model.label}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox
+                checked={useProjectDocs}
+                disabled={selectedProjectId === null || isStreaming}
+                onCheckedChange={(checked) =>
+                  setUseProjectDocs(Boolean(checked))
+                }
+              />
+              <span>
+                Use project docs (RAG)
+                {selectedProject ? (
+                  <Badge variant="outline" className="ml-1.5 text-[10px]">
+                    {selectedProject.name}
+                  </Badge>
+                ) : null}
+              </span>
+            </label>
+
+            {useProjectDocs && selectedProjectId !== null && (
+              <label className="flex items-center gap-2 cursor-pointer text-muted-foreground">
+                <Checkbox
+                  checked={strictDocsOnly}
+                  disabled={isStreaming}
+                  onCheckedChange={(checked) =>
+                    setStrictDocsOnly(Boolean(checked))
+                  }
+                />
+                <span>Strict docs-only (refuse if uncovered)</span>
+              </label>
+            )}
           </div>
         </div>
 
@@ -363,7 +613,9 @@ export function ChatWorkspace() {
             <p className="text-xs text-muted-foreground">Loading chat...</p>
           ) : messages.length === 0 && !isStreaming ? (
             <div className="flex h-full items-center justify-center text-center text-sm text-muted-foreground">
-              Ask a question or paste code to start chatting.
+              {selectedProject
+                ? `Ask a question about ${selectedProject.name} documentation or start coding.`
+                : "Ask a question or paste code to start chatting."}
             </div>
           ) : (
             messages.map((message, index) => {
@@ -418,7 +670,10 @@ export function ChatWorkspace() {
                         {message.content}
                       </p>
                     ) : (
-                      <MarkdownRenderer content={message.content} />
+                      <>
+                        <MarkdownRenderer content={message.content} />
+                        <SourcesList citations={message.citations} />
+                      </>
                     )}
                   </div>
 
@@ -451,6 +706,30 @@ export function ChatWorkspace() {
                           Regenerate
                         </Button>
                       )}
+                      {!isUser && (
+                        <>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={reportingIndex === index}
+                            className="h-6 px-2 text-xs text-muted-foreground"
+                            onClick={() => void handleReportAnswer(index)}
+                          >
+                            {reportingIndex === index ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Flag className="h-3 w-3" />
+                            )}
+                            Report
+                          </Button>
+                          {reportedStatus[index] && (
+                            <span className="self-center text-[11px] text-muted-foreground">
+                              {reportedStatus[index]}
+                            </span>
+                          )}
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -464,6 +743,7 @@ export function ChatWorkspace() {
                 <MarkdownRenderer
                   content={streamingContent || "Thinking..."}
                 />
+                <SourcesList citations={streamingCitations} />
               </div>
             </div>
           )}
@@ -477,7 +757,7 @@ export function ChatWorkspace() {
           <Input
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Message the AI assistant..."
+            placeholder="Ask about your project docs or code..."
             disabled={isStreaming}
           />
           {isStreaming ? (

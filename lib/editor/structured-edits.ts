@@ -1,5 +1,4 @@
 import { Type, type Schema } from "@google/genai";
-import Groq from "groq-sdk";
 import {
   AIProvidersExhaustedError,
   shouldFallbackOnError,
@@ -7,6 +6,7 @@ import {
 import { DEFAULT_GEMINI_MODEL } from "../ai/gemini";
 import { getGeminiClient } from "../ai/gemini-client";
 import { DEFAULT_GROQ_MODEL } from "../ai/groq";
+import { getGroqClient } from "../ai/groq-client";
 import type { ProviderId } from "../ai/models";
 import {
   MAX_EDITOR_LINES,
@@ -91,9 +91,14 @@ function buildEditPrompt(params: {
   code: string;
   prompt: string;
   language?: string;
+  documentationContext?: string;
 }): string {
   const lineCount = params.code.split(/\r?\n/).length;
   const languageLabel = params.language?.trim() || "text";
+  const docSection = params.documentationContext?.trim()
+    ? `\nProject documentation context (use this when checking API contracts, endpoints, or conventions):\n${params.documentationContext.trim()}\n`
+    : "";
+
   return `You are an expert code editor assistant.
 Inspect the ${languageLabel} code below (total lines: ${lineCount}; lines are prefixed with "N: " showing their 1-based line number).
 Return ONLY valid JSON matching the schema:
@@ -113,7 +118,7 @@ Rules:
 - originalLines must match the exact existing code at lines startLine..endLine (without the "N: " prefix).
 - Keep edits minimal and non-overlapping.
 - Do NOT include the "N: " line-number prefix inside "originalLines" or "replacement".
-
+${docSection}
 User instruction:
 ${params.prompt.trim()}
 
@@ -141,11 +146,7 @@ async function requestGeminiEdits(prompt: string): Promise<unknown> {
 }
 
 async function requestGroqEdits(prompt: string): Promise<unknown> {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
-    throw new Error("GROQ_API_KEY is not set");
-  }
-  const client = new Groq({ apiKey });
+  const client = getGroqClient();
   const completion = await client.chat.completions.create({
     model: DEFAULT_GROQ_MODEL,
     messages: [{ role: "user", content: prompt }],
@@ -169,6 +170,7 @@ export async function generateStructuredEdits(params: {
   code: string;
   prompt: string;
   language?: string;
+  documentationContext?: string;
 }): Promise<GenerateStructuredEditsResult> {
   const lineCount = params.code.split(/\r?\n/).length;
   if (lineCount > MAX_EDITOR_LINES) {

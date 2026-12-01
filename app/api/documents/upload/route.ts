@@ -1,5 +1,6 @@
-import { resolveDocumentType } from "@/lib/documents/extract-text";
-import { indexDocument } from "@/lib/documents/store-chunks";
+import { extractDocumentFromBuffer, resolveDocumentType } from "@/lib/documents/extract-text";
+import { chunkDocument } from "@/lib/documents/chunk-text";
+import { storeDocumentChunks } from "@/lib/documents/store-chunks";
 import { getAuthenticatedSupabase } from "@/lib/supabase/auth-api";
 import { NextResponse } from "next/server";
 
@@ -70,22 +71,56 @@ export async function POST(request: Request) {
     }
 
     const buffer = Buffer.from(await fileEntry.arrayBuffer());
-    const result = await indexDocument({
-      supabase: auth.supabase,
-      projectId,
-      buffer,
-      documentName: fileEntry.name,
-      mimeType: fileEntry.type,
-    });
+    let extracted;
+    try {
+      extracted = await extractDocumentFromBuffer({
+        buffer,
+        documentName: fileEntry.name,
+        mimeType: fileEntry.type,
+      });
+    } catch (parseError: unknown) {
+      const msg =
+        parseError instanceof Error
+          ? parseError.message
+          : "Failed to parse uploaded file";
+      return NextResponse.json({ error: msg }, { status: 400 });
+    }
 
-    if (result.chunkCount === 0) {
+    const chunks = chunkDocument(extracted);
+    if (chunks.length === 0) {
       return NextResponse.json(
         { error: "No extractable text was found in this document" },
         { status: 400 },
       );
     }
 
-    return NextResponse.json(result, { status: 201 });
+    // Replace existing chunks for this filename in this project to avoid duplicates on re-upload.
+    const { error: cleanupError } = await auth.supabase
+      .from("document_chunks")
+      .delete()
+      .eq("project_id", projectId)
+      .eq("document_name", fileEntry.name);
+
+    if (cleanupError) {
+      throw new Error(
+        `Failed to replace previous document chunks: ${cleanupError.message}`,
+      );
+    }
+
+    const { insertedCount } = await storeDocumentChunks({
+      supabase: auth.supabase,
+      projectId,
+      chunks,
+    });
+
+    return NextResponse.json(
+      {
+        documentName: fileEntry.name,
+        chunkCount: chunks.length,
+        insertedCount,
+      },
+      { status: 201 },
+    );
   } catch (error: unknown) {
     console.error("POST /api/documents/upload error:", error);
     const message =

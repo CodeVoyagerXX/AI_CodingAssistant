@@ -2,14 +2,19 @@
 
 import type { ProviderId } from "@/lib/ai/models";
 import type { Message } from "@/lib/ai/provider";
+import type { Citation } from "@/lib/documents/rag";
 import { useCallback, useRef, useState } from "react";
 
 export interface UIMessage extends Message {
   id?: number;
+  citations?: Citation[];
 }
 
 export interface StreamChatRequest {
   chatId?: number;
+  projectId?: number;
+  useProjectDocs?: boolean;
+  strictDocsOnly?: boolean;
   mode?: "send" | "regenerate" | "edit";
   messages?: Message[];
   model?: string;
@@ -24,11 +29,24 @@ export interface StreamChatRequest {
 export interface StreamChatResult {
   content: string;
   aborted: boolean;
+  citations: Citation[];
+}
+
+function decodeCitationsHeader(headerValue: string | null): Citation[] {
+  if (!headerValue) return [];
+  try {
+    const binary = atob(headerValue);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json) as unknown;
+    return Array.isArray(parsed) ? (parsed as Citation[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
- * Removes the trailing assistant message (and anything after it) from local state
- * so Regenerate can re-stream a fresh reply with the same prompt history.
+ * Prepends custom system instructions without duplicating system messages.
  */
 export function prependSystemInstruction(
   messages: Message[],
@@ -42,6 +60,10 @@ export function prependSystemInstruction(
   ];
 }
 
+/**
+ * Removes the trailing assistant message (and anything after it) from local state
+ * so Regenerate can re-stream a fresh reply with the same prompt history.
+ */
 export function prepareRegenerateHistory<T extends UIMessage>(messages: T[]): {
   messages: T[];
   regenerateFromMessageId?: number;
@@ -105,6 +127,7 @@ export function prepareEditLastUserHistory<T extends UIMessage>(
 export function useChatStream() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
+  const [streamingCitations, setStreamingCitations] = useState<Citation[]>([]);
   const [error, setError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -119,16 +142,17 @@ export function useChatStream() {
       onChunk,
       ...payload
     }: StreamChatRequest): Promise<StreamChatResult> => {
-      // Cancel any in-flight stream before starting a new one.
       abortControllerRef.current?.abort();
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
       setIsStreaming(true);
       setStreamingContent("");
+      setStreamingCitations([]);
       setError(null);
 
       let accumulated = "";
+      let citations: Citation[] = [];
       let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
       try {
@@ -150,6 +174,11 @@ export function useChatStream() {
           throw new Error(message);
         }
 
+        citations = decodeCitationsHeader(
+          response.headers.get("X-Rag-Citations"),
+        );
+        setStreamingCitations(citations);
+
         if (!response.body) {
           throw new Error("Response stream body is empty");
         }
@@ -160,7 +189,7 @@ export function useChatStream() {
         while (true) {
           if (controller.signal.aborted) {
             await reader.cancel();
-            return { content: accumulated, aborted: true };
+            return { content: accumulated, aborted: true, citations };
           }
 
           const { done, value } = await reader.read();
@@ -181,13 +210,13 @@ export function useChatStream() {
           onChunk?.(tail, accumulated);
         }
 
-        return { content: accumulated, aborted: false };
+        return { content: accumulated, aborted: false, citations };
       } catch (err: unknown) {
         if (
           controller.signal.aborted ||
           (err instanceof Error && err.name === "AbortError")
         ) {
-          return { content: accumulated, aborted: true };
+          return { content: accumulated, aborted: true, citations };
         }
         const message =
           err instanceof Error ? err.message : "Streaming request failed";
@@ -206,6 +235,7 @@ export function useChatStream() {
   return {
     isStreaming,
     streamingContent,
+    streamingCitations,
     error,
     startStream,
     stop,
