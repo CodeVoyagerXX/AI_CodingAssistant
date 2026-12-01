@@ -4,7 +4,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:rag": "node scripts/test-rag.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

@@ -14,19 +14,20 @@ import {
   applyEdits,
   type StructuredEdit,
 } from "@/lib/editor/edits";
-import Editor, { DiffEditor } from "@monaco-editor/react";
+import Editor, { DiffEditor, type OnMount } from "@monaco-editor/react";
 import {
   Check,
   Copy,
   Download,
   Loader2,
   Sparkles,
+  TextSelect,
   Undo2,
   Upload,
   X,
 } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const LANGUAGE_OPTIONS = [
   { id: "typescript", label: "TypeScript", ext: "ts" },
@@ -65,6 +66,20 @@ function detectLanguageFromFilename(filename: string): string | null {
   }
 }
 
+/** Code pushed into the editor from elsewhere (e.g. "Open in editor" on a chat reply). */
+export interface IncomingCode {
+  code: string;
+  language?: string;
+  fileName?: string;
+  /** Changes on every push so the same snippet can be opened twice. */
+  nonce: number;
+}
+
+interface LineSelection {
+  startLine: number;
+  endLine: number;
+}
+
 interface PendingDiffState {
   baseCode: string;
   explanation: string;
@@ -72,9 +87,16 @@ interface PendingDiffState {
   edits: StructuredEdit[];
   decisions: Array<"accepted" | "rejected">;
   sources: Citation[];
+  selection: LineSelection | null;
 }
 
-export function CodeEditorWorkspace() {
+export function CodeEditorWorkspace({
+  incoming,
+  compact = false,
+}: {
+  incoming?: IncomingCode | null;
+  compact?: boolean;
+} = {}) {
   const { resolvedTheme } = useTheme();
   const monacoTheme = resolvedTheme === "dark" ? "vs-dark" : "light";
   const { selectedProjectId, selectedProject } = useProject();
@@ -97,6 +119,9 @@ export function CodeEditorWorkspace() {
   const [error, setError] = useState<string | null>(null);
   const [errorDetails, setErrorDetails] = useState<string[]>([]);
   const [pendingDiff, setPendingDiff] = useState<PendingDiffState | null>(null);
+  const [selection, setSelection] = useState<LineSelection | null>(null);
+  const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const editorHeight = compact ? "56vh" : "480px";
 
   const lineCount = useMemo(() => code.split(/\r?\n/).length, [code]);
   const exceedsLineLimit = lineCount > MAX_EDITOR_LINES;
@@ -126,6 +151,58 @@ export function CodeEditorWorkspace() {
     void loadLatestSavedVersion(fileName);
   }, [fileName, loadLatestSavedVersion]);
 
+  const codeRef = useRef(code);
+  useEffect(() => {
+    codeRef.current = code;
+  }, [code]);
+
+  const lastIncomingNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!incoming || incoming.nonce === lastIncomingNonce.current) return;
+    lastIncomingNonce.current = incoming.nonce;
+    const previous = codeRef.current;
+    setUndoStack((stack) => [...stack, previous]);
+    setCode(incoming.code);
+    if (incoming.language) setLanguage(incoming.language);
+    if (incoming.fileName) setFileName(incoming.fileName);
+    setPendingDiff(null);
+    setSelection(null);
+    setError(null);
+    setErrorDetails([]);
+    setInfoMessage("Opened code from the chat reply.");
+  }, [incoming]);
+
+  const handleEditorMount: OnMount = (editor) => {
+    editorRef.current = editor;
+    editor.onDidChangeCursorSelection((e) => {
+      const sel = e.selection;
+      if (sel.isEmpty()) {
+        setSelection(null);
+        return;
+      }
+      // A selection ending at column 1 of the next line doesn't include that line.
+      const endLine =
+        sel.endColumn === 1 && sel.endLineNumber > sel.startLineNumber
+          ? sel.endLineNumber - 1
+          : sel.endLineNumber;
+      setSelection({ startLine: sel.startLineNumber, endLine });
+    });
+  };
+
+  const clearSelection = () => {
+    const editor = editorRef.current;
+    if (editor) {
+      const pos = editor.getPosition();
+      if (pos) editor.setSelection({
+        startLineNumber: pos.lineNumber,
+        startColumn: pos.column,
+        endLineNumber: pos.lineNumber,
+        endColumn: pos.column,
+      });
+    }
+    setSelection(null);
+  };
+
   const previewModifiedCode = useMemo(() => {
     if (!pendingDiff) return code;
     const acceptedEdits = pendingDiff.edits.filter(
@@ -149,6 +226,7 @@ export function CodeEditorWorkspace() {
     setUndoStack((prev) => [...prev, code]);
     setCode(text);
     setFileName(file.name);
+    setSelection(null);
     const detected = detectLanguageFromFilename(file.name);
     if (detected) setLanguage(detected);
     setPendingDiff(null);
@@ -186,6 +264,7 @@ export function CodeEditorWorkspace() {
               ? selectedProjectId
               : undefined,
           useProjectDocs: selectedProjectId !== null && useProjectDocs,
+          selection: selection ?? undefined,
         }),
       });
 
@@ -220,6 +299,7 @@ export function CodeEditorWorkspace() {
         edits,
         decisions: edits.map(() => "accepted"),
         sources: data.sources ?? [],
+        selection,
       });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to generate edits");
@@ -251,42 +331,62 @@ export function CodeEditorWorkspace() {
     setError(null);
     setInfoMessage(null);
 
+    // Save one version per accepted change, applied cumulatively, so each
+    // change can be undone on its own (v1 = original, then +1 per change).
+    const acceptedEdits = pendingDiff.edits.filter(
+      (_, index) => pendingDiff.decisions[index] === "accepted",
+    );
+    const baseCode = pendingDiff.baseCode;
+    let lastSaved: CodeVersionRecord | undefined;
+    let savedCount = 0;
+
     try {
-      const res = await fetch("/api/editor/versions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileName,
-          content: previewModifiedCode,
-          baseContent: pendingDiff.baseCode,
-        }),
-      });
-      const data = (await res.json()) as {
-        version?: CodeVersionRecord;
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error ?? "Failed to save version");
+      for (let i = 0; i < acceptedEdits.length; i++) {
+        const before = applyEdits(baseCode, acceptedEdits.slice(0, i));
+        const after = applyEdits(baseCode, acceptedEdits.slice(0, i + 1));
+        const res = await fetch("/api/editor/versions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fileName,
+            content: after,
+            baseContent: before,
+          }),
+        });
+        const data = (await res.json()) as {
+          version?: CodeVersionRecord;
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error ?? "Failed to save version");
+        }
+        lastSaved = data.version;
+        savedCount++;
       }
 
-      setUndoStack((prev) => [...prev, pendingDiff.baseCode]);
+      setUndoStack((prev) => [...prev, baseCode]);
       setCode(previewModifiedCode);
       setPendingDiff(null);
-      if (data.version) {
-        setCurrentVersionNumber(data.version.version_number);
+      setSelection(null);
+      if (lastSaved) {
+        setCurrentVersionNumber(lastSaved.version_number);
         void loadLatestSavedVersion(fileName);
         setInfoMessage(
-          `Saved ${fileName} version v${data.version.version_number} in Supabase.`,
+          savedCount === 1
+            ? `Saved ${fileName} v${lastSaved.version_number} in Supabase.`
+            : `Saved ${savedCount} versions of ${fileName} (one per accepted change), now at v${lastSaved.version_number}.`,
         );
       }
     } catch (err: unknown) {
-      setUndoStack((prev) => [...prev, pendingDiff.baseCode]);
+      setUndoStack((prev) => [...prev, baseCode]);
       setCode(previewModifiedCode);
       setPendingDiff(null);
+      setSelection(null);
+      if (savedCount > 0) void loadLatestSavedVersion(fileName);
       setError(
-        err instanceof Error
-          ? err.message
-          : "Applied changes locally, but failed to save version in Supabase",
+        `Applied changes locally, but saving versions in Supabase failed after ${savedCount} of ${acceptedEdits.length}: ${
+          err instanceof Error ? err.message : "unknown error"
+        }`,
       );
     } finally {
       setIsSavingVersion(false);
@@ -499,7 +599,11 @@ export function CodeEditorWorkspace() {
               <Input
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Fix this error or check against project docs..."
+                placeholder={
+                  selection
+                    ? `What should change in lines ${selection.startLine}–${selection.endLine}? e.g. "make this async"`
+                    : "Fix this error, or select lines first and say \"make this async\""
+                }
                 disabled={isGenerating || Boolean(pendingDiff)}
               />
               <Button
@@ -525,6 +629,25 @@ export function CodeEditorWorkspace() {
                 )}
               </Button>
             </form>
+
+            {selection && !pendingDiff && (
+              <div className="flex items-center gap-2 text-xs">
+                <Badge variant="secondary" className="gap-1">
+                  <TextSelect className="h-3 w-3" />
+                  Lines {selection.startLine}–{selection.endLine} selected
+                </Badge>
+                <span className="text-muted-foreground">
+                  Edits will be limited to these lines.
+                </span>
+                <button
+                  type="button"
+                  className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  onClick={clearSelection}
+                >
+                  Use whole file
+                </button>
+              </div>
+            )}
 
             <label className="flex items-center gap-2 text-xs cursor-pointer">
               <Checkbox
@@ -583,6 +706,12 @@ export function CodeEditorWorkspace() {
                   <p className="text-muted-foreground">
                     {pendingDiff.explanation}
                   </p>
+                  {pendingDiff.selection && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Scoped to lines {pendingDiff.selection.startLine}–
+                      {pendingDiff.selection.endLine}
+                    </p>
+                  )}
                   {pendingDiff.sources.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-muted-foreground">
                       <span className="font-medium">Docs used:</span>
@@ -608,7 +737,10 @@ export function CodeEditorWorkspace() {
                     size="sm"
                     variant="outline"
                     disabled={isSavingVersion}
-                    onClick={() => setPendingDiff(null)}
+                    onClick={() => {
+                      setPendingDiff(null);
+                      setSelection(null);
+                    }}
                   >
                     <X className="h-3.5 w-3.5" />
                     Discard Diff
@@ -677,14 +809,14 @@ export function CodeEditorWorkspace() {
 
               <div className="overflow-hidden rounded-md border">
                 <DiffEditor
-                  height="480px"
+                  height={editorHeight}
                   language={language}
                   original={pendingDiff.baseCode}
                   modified={previewModifiedCode}
                   theme={monacoTheme}
                   options={{
                     readOnly: true,
-                    renderSideBySide: true,
+                    renderSideBySide: !compact,
                     minimap: { enabled: false },
                     automaticLayout: true,
                   }}
@@ -694,10 +826,11 @@ export function CodeEditorWorkspace() {
           ) : (
             <div className="overflow-hidden rounded-md border">
               <Editor
-                height="480px"
+                height={editorHeight}
                 language={language}
                 value={code}
                 theme={monacoTheme}
+                onMount={handleEditorMount}
                 onChange={(val) => setCode(val ?? "")}
                 options={{
                   minimap: { enabled: false },

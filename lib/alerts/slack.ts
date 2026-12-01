@@ -44,8 +44,10 @@ export function formatSlackAlertText(alert: SlackAlertPayload): string {
     const chatUrl =
       typeof alert.summary.chatUrl === "string" ? alert.summary.chatUrl : null;
 
+    const via =
+      alert.summary.feedback_type === "thumbs_down" ? "👎 thumbs-down" : "Report";
     const lines = [
-      `${severity === "high" ? "🚨 " : ""}*${severityLabel} severity alert*${mention}`,
+      `${severity === "high" ? "🚨 " : ""}*${severityLabel} severity alert* · ${via}${mention}`,
       `*Issue*: ${issue}`,
       `*Question*: ${question}`,
       `*Answer*: ${answer}`,

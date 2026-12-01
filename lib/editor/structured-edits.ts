@@ -87,16 +87,25 @@ export const EDIT_RESPONSE_SCHEMA: Schema = {
   required: ["explanation", "edits"],
 };
 
+export interface LineSelection {
+  startLine: number;
+  endLine: number;
+}
+
 function buildEditPrompt(params: {
   code: string;
   prompt: string;
   language?: string;
   documentationContext?: string;
+  selection?: LineSelection;
 }): string {
   const lineCount = params.code.split(/\r?\n/).length;
   const languageLabel = params.language?.trim() || "text";
   const docSection = params.documentationContext?.trim()
     ? `\nProject documentation context (use this when checking API contracts, endpoints, or conventions):\n${params.documentationContext.trim()}\n`
+    : "";
+  const selectionSection = params.selection
+    ? `\nThe user selected lines ${params.selection.startLine}-${params.selection.endLine}. The instruction applies to those lines: every edit's startLine and endLine MUST be within ${params.selection.startLine}..${params.selection.endLine}. Do not edit any other line.\n`
     : "";
 
   return `You are an expert code editor assistant.
@@ -118,7 +127,7 @@ Rules:
 - originalLines must match the exact existing code at lines startLine..endLine (without the "N: " prefix).
 - Keep edits minimal and non-overlapping.
 - Do NOT include the "N: " line-number prefix inside "originalLines" or "replacement".
-${docSection}
+${docSection}${selectionSection}
 User instruction:
 ${params.prompt.trim()}
 
@@ -171,6 +180,7 @@ export async function generateStructuredEdits(params: {
   prompt: string;
   language?: string;
   documentationContext?: string;
+  selection?: LineSelection;
 }): Promise<GenerateStructuredEditsResult> {
   const lineCount = params.code.split(/\r?\n/).length;
   if (lineCount > MAX_EDITOR_LINES) {
@@ -215,6 +225,22 @@ export async function generateStructuredEdits(params: {
   const validation = validateEdits(params.code, record.edits);
   if (!validation.valid) {
     throw new InvalidAIEditsError(validation.errors);
+  }
+
+  if (params.selection) {
+    const { startLine, endLine } = params.selection;
+    const outside = validation.edits
+      .map((edit, i) => ({ edit, i }))
+      .filter(
+        ({ edit }) => edit.startLine < startLine || edit.endLine > endLine,
+      )
+      .map(
+        ({ edit, i }) =>
+          `Edit #${i + 1} (lines ${edit.startLine}-${edit.endLine}) is outside the selected lines ${startLine}-${endLine}`,
+      );
+    if (outside.length > 0) {
+      throw new InvalidAIEditsError(outside);
+    }
   }
 
   const proposedCode = applyEdits(params.code, validation.edits);

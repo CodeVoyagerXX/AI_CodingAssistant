@@ -11,10 +11,15 @@ export async function GET() {
     const auth = await getAuthenticatedSupabase();
     if (!auth.ok) return auth.response;
 
-    const [alerts, isAdmin] = await Promise.all([
-      listAlerts(auth.supabase),
-      isUserAdmin(auth.supabase, auth.user.id),
-    ]);
+    const isAdmin = await isUserAdmin(auth.supabase, auth.user.id);
+    if (!isAdmin) {
+      return NextResponse.json(
+        { error: "Admin role required to view alerts" },
+        { status: 403 },
+      );
+    }
+
+    const alerts = await listAlerts(auth.supabase);
     return NextResponse.json({ alerts, isAdmin });
   } catch (error: unknown) {
     const message =
@@ -27,6 +32,14 @@ export async function POST(request: Request) {
   try {
     const auth = await getAuthenticatedSupabase();
     if (!auth.ok) return auth.response;
+
+    const isAdmin = await isUserAdmin(auth.supabase, auth.user.id);
+    if (!isAdmin) {
+      return NextResponse.json(
+        { error: "Admin role required to manage alerts" },
+        { status: 403 },
+      );
+    }
 
     const body = (await request.json().catch(() => ({}))) as {
       action?: unknown;

@@ -13,7 +13,14 @@ import {
 } from "@/components/ui/card";
 import type { ChatRecord } from "@/lib/chat/persistence";
 import type { DailyUsageSummary } from "@/lib/usage/token-limits";
-import { Bell, Code2, FileText, MessageSquare, Shield } from "lucide-react";
+import {
+  Bell,
+  Code2,
+  FileText,
+  MessageSquare,
+  Shield,
+  Users,
+} from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
@@ -112,10 +119,10 @@ export function DashboardOverview() {
   return (
     <div className="space-y-6 w-full">
       <div>
-        <h1 className="text-xl font-bold tracking-tight">Dashboard</h1>
+        <h1 className="text-xl font-bold tracking-tight">Admin Dashboard</h1>
         <p className="text-sm text-muted-foreground">
-          Usage and activity across your shared project workspace
-          {selectedProject ? ` (${selectedProject.name})` : ""}.
+          Organization-wide system health, users, alerts, and usage metrics
+          {selectedProject ? ` (Active project: ${selectedProject.name})` : ""}.
         </p>
       </div>
 
@@ -213,6 +220,80 @@ export function DashboardOverview() {
               <p className="text-xs text-muted-foreground">
                 Loading admin metrics...
               </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {isAdmin && adminStats?.users && (
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-primary" />
+                <CardTitle className="text-base">
+                  Users ({adminStats.users.length})
+                </CardTitle>
+              </div>
+              <Badge variant="outline" className="text-[10px]">
+                Admin Only
+              </Badge>
+            </div>
+            <CardDescription className="text-xs">
+              Registered accounts, roles, workspace activity, and today&apos;s
+              token consumption.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {adminStats.users.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No user profiles found.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b text-muted-foreground">
+                      <th className="py-2 pr-3 font-medium">Email</th>
+                      <th className="py-2 pr-3 font-medium">Role</th>
+                      <th className="py-2 pr-3 font-medium">Projects</th>
+                      <th className="py-2 pr-3 font-medium">Chats</th>
+                      <th className="py-2 pr-3 font-medium">
+                        Tokens Today (Req)
+                      </th>
+                      <th className="py-2 font-medium">Joined</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {adminStats.users.map((u) => (
+                      <tr key={u.id} className="border-b last:border-0">
+                        <td className="py-2 pr-3 font-medium">
+                          {u.email ?? u.id}
+                        </td>
+                        <td className="py-2 pr-3">
+                          <Badge
+                            variant={
+                              u.role === "admin" ? "default" : "secondary"
+                            }
+                            className="text-[10px] capitalize"
+                          >
+                            {u.role}
+                          </Badge>
+                        </td>
+                        <td className="py-2 pr-3">{u.projectsCount}</td>
+                        <td className="py-2 pr-3">{u.chatsCount}</td>
+                        <td className="py-2 pr-3">
+                          {u.tokensUsedToday.toLocaleString()} (
+                          {u.requestCountToday})
+                        </td>
+                        <td className="py-2 text-muted-foreground">
+                          {new Date(u.createdAt).toLocaleDateString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </CardContent>
         </Card>

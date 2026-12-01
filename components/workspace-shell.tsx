@@ -5,6 +5,7 @@ import { ThemeSwitcher } from "@/components/theme-switcher";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { DailyUsageSummary } from "@/lib/usage/token-limits";
 import {
   Bell,
   Code2,
@@ -28,19 +29,28 @@ interface NavItem {
   label: string;
   description: string;
   icon: typeof LayoutDashboard;
+  adminOnly?: boolean;
 }
 
 const WORKSPACE_NAV: NavItem[] = [
   {
     href: "/protected",
-    label: "Dashboard",
-    description: "Usage and activity",
+    label: "Admin Dashboard",
+    description: "Overview, users & metrics",
     icon: LayoutDashboard,
+    adminOnly: true,
+  },
+  {
+    href: "/alerts",
+    label: "Alerts",
+    description: "Feedback & system alerts",
+    icon: Bell,
+    adminOnly: true,
   },
   {
     href: "/chat",
     label: "AI Chat",
-    description: "Ask questions about project documentation",
+    description: "Ask the docs, fix code side by side",
     icon: MessageSquare,
   },
   {
@@ -54,12 +64,6 @@ const WORKSPACE_NAV: NavItem[] = [
     label: "Code Assistant",
     description: "Edit code and review diffs",
     icon: Code2,
-  },
-  {
-    href: "/alerts",
-    label: "Alerts",
-    description: "Feedback and system alerts",
-    icon: Bell,
   },
 ];
 
@@ -160,17 +164,27 @@ export function WorkspaceShell({
 }: {
   activePath: WorkspacePath;
   authSlot: ReactNode;
+  wide?: boolean;
   children: ReactNode;
 }) {
+  const maxWidth = "max-w-7xl";
   const [role, setRole] = useState<"admin" | "user" | null>(null);
+  const [usage, setUsage] = useState<DailyUsageSummary | null>(null);
 
   useEffect(() => {
     let active = true;
-    fetch("/api/profile")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { role?: string } | null) => {
-        if (active && (data?.role === "admin" || data?.role === "user")) {
-          setRole(data.role);
+    Promise.all([fetch("/api/profile"), fetch("/api/usage")])
+      .then(async ([profRes, usageRes]) => {
+        if (!active) return;
+        if (profRes.ok) {
+          const data = (await profRes.json()) as { role?: string };
+          if (data?.role === "admin" || data?.role === "user") {
+            setRole(data.role);
+          }
+        }
+        if (usageRes.ok) {
+          const usageData = (await usageRes.json()) as DailyUsageSummary;
+          setUsage(usageData);
         }
       })
       .catch(() => {
@@ -179,16 +193,25 @@ export function WorkspaceShell({
     return () => {
       active = false;
     };
-  }, []);
+  }, [activePath]);
+
+  const visibleNav = WORKSPACE_NAV.filter(
+    (item) => !item.adminOnly || role === "admin",
+  );
+  const homeHref = role === "admin" ? "/protected" : "/chat";
+  const usagePercent = usage
+    ? Math.min(100, Math.round((usage.tokensUsed / usage.dailyLimit) * 100))
+    : 0;
+  const limitReached = usage ? usage.tokensUsed >= usage.dailyLimit : false;
 
   return (
     <ProjectProvider>
       <div className="min-h-screen flex flex-col bg-background">
         <header className="w-full border-b bg-background/95 backdrop-blur">
-          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
+          <div className={`mx-auto flex h-14 ${maxWidth} items-center justify-between px-4 sm:px-6`}>
             <div className="flex items-center gap-3">
               <Link
-                href="/protected"
+                href={homeHref}
                 className="text-base font-bold tracking-tight"
               >
                 DevAssist
@@ -216,7 +239,7 @@ export function WorkspaceShell({
           </div>
         </header>
 
-        <div className="mx-auto grid w-full max-w-7xl flex-1 gap-6 px-4 py-5 sm:px-6 md:grid-cols-[240px_1fr]">
+        <div className={`mx-auto grid w-full ${maxWidth} flex-1 gap-6 px-4 py-5 sm:px-6 md:grid-cols-[240px_1fr]`}>
           <aside className="flex flex-col gap-4">
             <SidebarProjectPicker />
 
@@ -224,7 +247,7 @@ export function WorkspaceShell({
               <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Workspace navigation
               </p>
-              {WORKSPACE_NAV.map((item) => {
+              {visibleNav.map((item) => {
                 const Icon = item.icon;
                 const isActive = activePath === item.href;
                 return (
@@ -250,6 +273,37 @@ export function WorkspaceShell({
                 );
               })}
             </nav>
+
+            {usage && (
+              <div className="space-y-1.5 rounded-lg border bg-muted/30 p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Daily Tokens
+                  </span>
+                  {limitReached ? (
+                    <Badge variant="destructive" className="text-[10px]">
+                      Limit Reached
+                    </Badge>
+                  ) : (
+                    <span className="text-[11px] text-muted-foreground">
+                      {usagePercent}%
+                    </span>
+                  )}
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className={`h-full transition-all ${
+                      limitReached ? "bg-destructive" : "bg-primary"
+                    }`}
+                    style={{ width: `${usagePercent}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {usage.tokensUsed.toLocaleString()} /{" "}
+                  {usage.dailyLimit.toLocaleString()} today
+                </p>
+              </div>
+            )}
           </aside>
 
           <main className="min-w-0 flex-1">{children}</main>

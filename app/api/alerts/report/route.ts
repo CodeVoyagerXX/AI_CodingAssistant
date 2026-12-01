@@ -9,6 +9,7 @@ interface ReportRequestBody {
   reason?: unknown;
   chatId?: unknown;
   messageId?: unknown;
+  feedbackType?: unknown;
 }
 
 export async function POST(request: Request) {
@@ -20,8 +21,14 @@ export async function POST(request: Request) {
     const question =
       typeof body.question === "string" ? body.question.trim() : "";
     const answer = typeof body.answer === "string" ? body.answer.trim() : "";
+    const feedbackType =
+      body.feedbackType === "thumbs_down" ? "thumbs_down" : "report";
     const reason =
-      typeof body.reason === "string" ? body.reason.trim() : undefined;
+      typeof body.reason === "string" && body.reason.trim()
+        ? body.reason.trim()
+        : feedbackType === "thumbs_down"
+          ? "User gave this answer a thumbs-down."
+          : undefined;
     const chatId =
       typeof body.chatId === "number" &&
       Number.isInteger(body.chatId) &&
@@ -59,6 +66,7 @@ export async function POST(request: Request) {
       severity: summary.severity,
       summary: {
         ...summary,
+        feedback_type: feedbackType,
         ...(reason ? { reporter_note: reason } : {}),
         ...(chatId !== undefined ? { chatId } : {}),
         ...(messageId !== undefined ? { messageId } : {}),

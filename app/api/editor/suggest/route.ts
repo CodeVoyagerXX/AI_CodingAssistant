@@ -10,6 +10,7 @@ import { MAX_EDITOR_LINES } from "@/lib/editor/edits";
 import {
   InvalidAIEditsError,
   generateStructuredEdits,
+  type LineSelection,
 } from "@/lib/editor/structured-edits";
 import { getAuthenticatedSupabase } from "@/lib/supabase/auth-api";
 import {
@@ -25,6 +26,27 @@ interface SuggestEditsBody {
   language?: unknown;
   projectId?: unknown;
   useProjectDocs?: unknown;
+  selection?: unknown;
+}
+
+function parseSelection(raw: unknown, lineCount: number): LineSelection | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { startLine, endLine } = raw as {
+    startLine?: unknown;
+    endLine?: unknown;
+  };
+  if (
+    typeof startLine !== "number" ||
+    typeof endLine !== "number" ||
+    !Number.isInteger(startLine) ||
+    !Number.isInteger(endLine) ||
+    startLine < 1 ||
+    endLine < startLine ||
+    endLine > lineCount
+  ) {
+    return null;
+  }
+  return { startLine, endLine };
 }
 
 export async function POST(request: Request) {
@@ -65,6 +87,17 @@ export async function POST(request: Request) {
         {
           error: `File exceeds the ${MAX_EDITOR_LINES}-line limit (${lineCount} lines). Please select a smaller portion.`,
         },
+        { status: 400 },
+      );
+    }
+
+    const selection =
+      body.selection === undefined || body.selection === null
+        ? undefined
+        : parseSelection(body.selection, lineCount);
+    if (selection === null) {
+      return NextResponse.json(
+        { error: "selection must be 1-based line numbers inside the code" },
         { status: 400 },
       );
     }
@@ -112,6 +145,7 @@ export async function POST(request: Request) {
       prompt,
       language,
       documentationContext,
+      selection,
     });
 
     const tokensUsed =

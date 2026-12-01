@@ -181,6 +181,7 @@ declare
   v_unresolved_alerts bigint;
   v_resolved_alerts bigint;
   v_pending_slack bigint;
+  v_users jsonb;
 begin
   if coalesce(current_setting('request.jwt.claim.role', true), '') <> 'service_role'
      and not public.is_admin() then
@@ -238,6 +239,37 @@ begin
     v_pending_slack
   from public.alerts;
 
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', u.id,
+        'email', u.email,
+        'role', u.role,
+        'createdAt', u.created_at,
+        'projectsCount', u.projects_count,
+        'chatsCount', u.chats_count,
+        'tokensUsedToday', u.tokens_today,
+        'requestCountToday', u.requests_today
+      )
+      order by u.created_at asc
+    ),
+    '[]'::jsonb
+  )
+  into v_users
+  from (
+    select
+      pr.id,
+      pr.email,
+      pr.role,
+      pr.created_at,
+      (select count(*) from public.projects p where p.user_id = pr.id) as projects_count,
+      (select count(*) from public.chats c where c.user_id = pr.id) as chats_count,
+      coalesce((select du.tokens_used from public.daily_usage du where du.user_id = pr.id and du.usage_date = (timezone('utc'::text, now())::date)), 0) as tokens_today,
+      coalesce((select du.request_count from public.daily_usage du where du.user_id = pr.id and du.usage_date = (timezone('utc'::text, now())::date)), 0) as requests_today
+    from public.profiles pr
+    limit 100
+  ) u;
+
   return jsonb_build_object(
     'totalUsers', v_total_users,
     'activeUsers24h', v_active_users,
@@ -257,7 +289,8 @@ begin
     'limitAlerts', v_limit_alerts,
     'unresolvedAlerts', v_unresolved_alerts,
     'resolvedAlerts', v_resolved_alerts,
-    'pendingSlackAlerts', v_pending_slack
+    'pendingSlackAlerts', v_pending_slack,
+    'users', v_users
   );
 end;
 $$;

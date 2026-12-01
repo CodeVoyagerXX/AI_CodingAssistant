@@ -6,7 +6,7 @@ export default function ProtectedLayout({
   children: React.ReactNode;
 }) {
   return (
-    <AuthenticatedWorkspace activePath="/protected">
+    <AuthenticatedWorkspace activePath="/protected" requireAdmin>
       {children}
     </AuthenticatedWorkspace>
   );

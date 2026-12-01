@@ -19,7 +19,7 @@ export default function Home() {
   return (
     <main className="min-h-screen flex flex-col bg-background">
       <nav className="w-full border-b">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 text-sm">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 text-sm">
           <div className="flex items-center gap-3 font-semibold">
             <Link href="/" className="text-base font-bold tracking-tight">
               DevAssist
@@ -44,7 +44,7 @@ export default function Home() {
         </div>
       </nav>
 
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center gap-12 px-4 py-12 sm:px-6">
+      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col justify-center gap-12 px-4 py-12 sm:px-6">
         <section className="mx-auto max-w-2xl space-y-5 text-center">
           <Badge variant="secondary" className="text-xs">
             Grounded Documentation RAG · Monaco Code Diffs · Slack Alerts

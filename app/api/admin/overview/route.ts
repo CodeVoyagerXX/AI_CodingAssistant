@@ -2,6 +2,17 @@ import { isUserAdmin } from "@/lib/alerts/alerts-service";
 import { getAuthenticatedSupabase } from "@/lib/supabase/auth-api";
 import { NextResponse } from "next/server";
 
+export interface AdminUserSummary {
+  id: string;
+  email: string | null;
+  role: string;
+  createdAt: string;
+  projectsCount: number;
+  chatsCount: number;
+  tokensUsedToday: number;
+  requestCountToday: number;
+}
+
 export interface AdminOverviewStats {
   totalUsers: number;
   activeUsers24h: number;
@@ -22,6 +33,7 @@ export interface AdminOverviewStats {
   unresolvedAlerts: number;
   resolvedAlerts: number;
   pendingSlackAlerts: number;
+  users?: AdminUserSummary[];
 }
 
 export async function GET() {

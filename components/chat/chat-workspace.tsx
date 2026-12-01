@@ -1,6 +1,11 @@
 "use client";
 
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer";
+import { SourcesList } from "@/components/chat/sources-list";
+import {
+  CodeEditorWorkspace,
+  type IncomingCode,
+} from "@/components/editor/code-editor-workspace";
 import { useProject } from "@/components/project-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,45 +25,41 @@ import {
 import type { Citation } from "@/lib/documents/rag";
 import {
   Check,
+  Code2,
+  Copy,
   Flag,
+  Link2,
+  Link2Off,
   Loader2,
   MessageSquarePlus,
+  PanelRightClose,
   Pencil,
   RotateCcw,
   Send,
+  Share2,
   Square,
+  ThumbsDown,
   Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-function SourcesList({ citations }: { citations?: Citation[] }) {
-  if (!citations || citations.length === 0) return null;
+const CODE_LANGUAGE_MAP: Record<string, { language: string; ext: string }> = {
+  ts: { language: "typescript", ext: "ts" },
+  tsx: { language: "typescript", ext: "tsx" },
+  typescript: { language: "typescript", ext: "ts" },
+  js: { language: "javascript", ext: "js" },
+  jsx: { language: "javascript", ext: "jsx" },
+  javascript: { language: "javascript", ext: "js" },
+  py: { language: "python", ext: "py" },
+  python: { language: "python", ext: "py" },
+  sql: { language: "sql", ext: "sql" },
+  json: { language: "json", ext: "json" },
+  md: { language: "markdown", ext: "md" },
+  markdown: { language: "markdown", ext: "md" },
+};
 
-  const uniqueDocs = Array.from(
-    new Map(
-      citations.map((c) => [`${c.documentName}::${c.locationLabel}`, c]),
-    ).values(),
-  );
-
-  return (
-    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t pt-2 text-[11px] text-muted-foreground">
-      <span className="font-medium">Sources:</span>
-      {uniqueDocs.map((c, idx) => (
-        <Badge
-          key={`${c.documentName}-${idx}`}
-          variant="secondary"
-          className="text-[11px] font-normal"
-        >
-          {c.documentName}
-          {c.locationLabel && c.locationLabel !== "general"
-            ? ` (${c.locationLabel})`
-            : ""}
-        </Badge>
-      ))}
-    </div>
-  );
-}
+type FeedbackKind = "thumbs_down" | "report";
 
 export function ChatWorkspace() {
   const { selectedProjectId, selectedProject } = useProject();
@@ -76,12 +77,23 @@ export function ChatWorkspace() {
   const [editingDraft, setEditingDraft] = useState("");
   const [uiError, setUiError] = useState<string | null>(null);
   const [isLoadingChat, setIsLoadingChat] = useState(false);
-  const [reportingIndex, setReportingIndex] = useState<number | null>(null);
+  const [reporting, setReporting] = useState<{
+    index: number;
+    kind: FeedbackKind;
+  } | null>(null);
   const [reportedStatus, setReportedStatus] = useState<Record<number, string>>(
     {},
   );
   const [renamingChatId, setRenamingChatId] = useState<number | null>(null);
   const [renameChatDraft, setRenameChatDraft] = useState("");
+  const [codePanelOpen, setCodePanelOpen] = useState(false);
+  // Mount the editor on first open, then keep it so hiding it keeps the code.
+  const [codePanelMounted, setCodePanelMounted] = useState(false);
+  const [incomingCode, setIncomingCode] = useState<IncomingCode | null>(null);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [sharePanelOpen, setSharePanelOpen] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
 
   const {
     isStreaming,
@@ -167,6 +179,96 @@ export function ChatWorkspace() {
       // Ignore invalid URL query params
     }
   }, [refreshChats, loadChat]);
+
+  useEffect(() => {
+    setSharePanelOpen(false);
+    setShareCopied(false);
+    if (activeChatId === null) {
+      setShareUrl(null);
+      return;
+    }
+    let active = true;
+    fetch(`/api/chats/${activeChatId}/share`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { url?: string | null } | null) => {
+        if (active) setShareUrl(data?.url ?? null);
+      })
+      .catch(() => {
+        if (active) setShareUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeChatId]);
+
+  const handleCreateShare = async () => {
+    if (activeChatId === null || shareBusy) return;
+    setShareBusy(true);
+    setUiError(null);
+    try {
+      const res = await fetch(`/api/chats/${activeChatId}/share`, {
+        method: "POST",
+      });
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) {
+        throw new Error(data.error ?? "Failed to create share link");
+      }
+      setShareUrl(data.url);
+      setSharePanelOpen(true);
+    } catch (err: unknown) {
+      setUiError(
+        err instanceof Error ? err.message : "Failed to create share link",
+      );
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const handleRevokeShare = async () => {
+    if (activeChatId === null || shareBusy) return;
+    setShareBusy(true);
+    setUiError(null);
+    try {
+      const res = await fetch(`/api/chats/${activeChatId}/share`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const data = (await res.json()) as { error?: string };
+        throw new Error(data.error ?? "Failed to revoke share link");
+      }
+      setShareUrl(null);
+      setShareCopied(false);
+    } catch (err: unknown) {
+      setUiError(
+        err instanceof Error ? err.message : "Failed to revoke share link",
+      );
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const handleCopyShare = async () => {
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareCopied(true);
+      setTimeout(() => setShareCopied(false), 1500);
+    } catch {
+      // Clipboard API unavailable; the link is still visible to copy by hand
+    }
+  };
+
+  const handleOpenCode = useCallback((code: string, lang: string) => {
+    const mapped = CODE_LANGUAGE_MAP[lang.toLowerCase()];
+    setIncomingCode({
+      code,
+      language: mapped?.language,
+      fileName: `snippet.${mapped?.ext ?? "txt"}`,
+      nonce: Date.now(),
+    });
+    setCodePanelOpen(true);
+    setCodePanelMounted(true);
+  }, []);
 
   const ensureChatId = async (): Promise<number | undefined> => {
     if (activeChatId !== null) return activeChatId;
@@ -333,8 +435,11 @@ export function ChatWorkspace() {
     }
   };
 
-  const handleReportAnswer = async (assistantIndex: number) => {
-    if (reportingIndex !== null) return;
+  const handleReportAnswer = async (
+    assistantIndex: number,
+    kind: FeedbackKind,
+  ) => {
+    if (reporting !== null) return;
     const assistantMsg = messages[assistantIndex];
     if (!assistantMsg || assistantMsg.role !== "assistant") return;
 
@@ -346,7 +451,7 @@ export function ChatWorkspace() {
       }
     }
 
-    setReportingIndex(assistantIndex);
+    setReporting({ index: assistantIndex, kind });
     setUiError(null);
 
     try {
@@ -358,6 +463,7 @@ export function ChatWorkspace() {
           answer: assistantMsg.content,
           chatId: activeChatId ?? undefined,
           messageId: assistantMsg.id,
+          feedbackType: kind,
         }),
       });
       const data = (await res.json()) as {
@@ -369,18 +475,19 @@ export function ChatWorkspace() {
         throw new Error(data.error ?? "Failed to report answer");
       }
       const sev = data.alert?.severity ?? "medium";
+      const label = kind === "thumbs_down" ? "👎 Sent" : "Reported";
       setReportedStatus((prev) => ({
         ...prev,
         [assistantIndex]: data.slackSent
-          ? `Reported (${sev} · Slack sent)`
-          : `Reported (${sev} · saved for Slack retry)`,
+          ? `${label} (${sev} · Slack sent)`
+          : `${label} (${sev} · saved for Slack retry)`,
       }));
     } catch (err: unknown) {
       setUiError(
         err instanceof Error ? err.message : "Failed to report answer",
       );
     } finally {
-      setReportingIndex(null);
+      setReporting(null);
     }
   };
 
@@ -439,8 +546,18 @@ export function ChatWorkspace() {
   const combinedError = uiError ?? streamError;
 
   return (
-    <div className="grid w-full gap-4 lg:grid-cols-[220px_1fr]">
-      <Card className="flex flex-col gap-3 p-3 h-[76vh]">
+    <div
+      className={`grid w-full gap-4 ${
+        codePanelOpen
+          ? "xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
+          : "lg:grid-cols-[220px_1fr]"
+      }`}
+    >
+      <Card
+        className={`flex flex-col gap-3 p-3 h-[76vh] ${
+          codePanelOpen ? "hidden" : ""
+        }`}
+      >
         <Button
           type="button"
           variant="outline"
@@ -539,6 +656,111 @@ export function ChatWorkspace() {
 
       <Card className="flex flex-col p-4 h-[76vh]">
         <div className="mb-3 space-y-2.5 border-b pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="truncate text-sm font-medium">
+              {activeChatId !== null
+                ? (chats.find((c) => c.id === activeChatId)?.title ?? "Chat")
+                : "New chat"}
+            </p>
+            <div className="flex items-center gap-1.5">
+              {codePanelOpen && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  onClick={handleNewChat}
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  New
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant={shareUrl ? "secondary" : "outline"}
+                size="sm"
+                className="h-7 px-2 text-xs"
+                disabled={activeChatId === null || shareBusy}
+                title={
+                  activeChatId === null
+                    ? "Send a message first to share this chat"
+                    : "Share a read-only link"
+                }
+                onClick={() =>
+                  shareUrl
+                    ? setSharePanelOpen((v) => !v)
+                    : void handleCreateShare()
+                }
+              >
+                {shareBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="h-3.5 w-3.5" />
+                )}
+                {shareUrl ? "Shared" : "Share"}
+              </Button>
+              <Button
+                type="button"
+                variant={codePanelOpen ? "secondary" : "outline"}
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => {
+                  setCodePanelOpen((v) => !v);
+                  setCodePanelMounted(true);
+                }}
+              >
+                {codePanelOpen ? (
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                ) : (
+                  <Code2 className="h-3.5 w-3.5" />
+                )}
+                {codePanelOpen ? "Hide code" : "Code panel"}
+              </Button>
+            </div>
+          </div>
+
+          {sharePanelOpen && shareUrl && (
+            <div className="space-y-1.5 rounded-md border bg-muted/40 p-2.5 text-xs">
+              <p className="flex items-center gap-1.5 font-medium">
+                <Link2 className="h-3.5 w-3.5" />
+                Anyone with this link can read this chat (no login, read-only).
+              </p>
+              <div className="flex gap-1.5">
+                <Input
+                  readOnly
+                  value={shareUrl}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="h-7 font-mono text-[11px]"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => void handleCopyShare()}
+                >
+                  {shareCopied ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {shareCopied ? "Copied" : "Copy"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  className="h-7 px-2 text-xs"
+                  disabled={shareBusy}
+                  onClick={() => void handleRevokeShare()}
+                >
+                  <Link2Off className="h-3.5 w-3.5" />
+                  Revoke
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div className="grid gap-3 sm:grid-cols-[1fr_210px]">
             <div className="grid gap-1">
               <Label htmlFor="custom-instructions" className="text-xs">
@@ -671,7 +893,10 @@ export function ChatWorkspace() {
                       </p>
                     ) : (
                       <>
-                        <MarkdownRenderer content={message.content} />
+                        <MarkdownRenderer
+                          content={message.content}
+                          onOpenCode={handleOpenCode}
+                        />
                         <SourcesList citations={message.citations} />
                       </>
                     )}
@@ -712,11 +937,39 @@ export function ChatWorkspace() {
                             type="button"
                             variant="ghost"
                             size="sm"
-                            disabled={reportingIndex === index}
+                            aria-label="Thumbs down: this answer is wrong"
+                            title="Thumbs down: this answer is wrong"
+                            disabled={
+                              reporting !== null ||
+                              Boolean(reportedStatus[index])
+                            }
                             className="h-6 px-2 text-xs text-muted-foreground"
-                            onClick={() => void handleReportAnswer(index)}
+                            onClick={() =>
+                              void handleReportAnswer(index, "thumbs_down")
+                            }
                           >
-                            {reportingIndex === index ? (
+                            {reporting?.index === index &&
+                            reporting.kind === "thumbs_down" ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <ThumbsDown className="h-3 w-3" />
+                            )}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={
+                              reporting !== null ||
+                              Boolean(reportedStatus[index])
+                            }
+                            className="h-6 px-2 text-xs text-muted-foreground"
+                            onClick={() =>
+                              void handleReportAnswer(index, "report")
+                            }
+                          >
+                            {reporting?.index === index &&
+                            reporting.kind === "report" ? (
                               <Loader2 className="h-3 w-3 animate-spin" />
                             ) : (
                               <Flag className="h-3 w-3" />
@@ -773,6 +1026,12 @@ export function ChatWorkspace() {
           )}
         </form>
       </Card>
+
+      {codePanelMounted && (
+        <div className={codePanelOpen ? "min-w-0" : "hidden"}>
+          <CodeEditorWorkspace incoming={incomingCode} compact />
+        </div>
+      )}
     </div>
   );
 }
